@@ -4,6 +4,7 @@ import subprocess
 from loguru import logger
 from rich.console import Console
 
+from agyswitch.history import record_switch
 from agyswitch.keyring import get_system_token, set_system_token
 from agyswitch.quota import fetch_all_quotas, refresh_profile_token
 from agyswitch.vault import (
@@ -32,6 +33,7 @@ def switch_profile(profile_name: str, verbose: bool = True) -> Profile:
     # Set as active profile in vault & sync to system credential store
     set_active_profile(profile.name)
     set_system_token(profile.to_token_payload())
+    record_switch(profile.name, profile.email, source="manual" if verbose else "runner")
 
     if verbose:
         console.print(

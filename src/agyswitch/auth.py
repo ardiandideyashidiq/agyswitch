@@ -80,7 +80,7 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
             OAuthCallbackHandler.auth_state = state
             self._send_response(
                 200,
-                "✓ Login Successful",
+                "Login Successful",
                 "Your Antigravity profile is now authorized!<br>You can safely close this tab and return to your terminal.",
                 is_error=False,
             )
@@ -263,8 +263,8 @@ def login_flow(
         Panel(
             f"[bold cyan]Log in to Google Antigravity[/bold cyan]\n\n"
             f"Buka browser Anda dan klik/akses link singkat berikut:\n\n"
-            f"👉 [bold green underline]http://127.0.0.1:{listen_port}[/bold green underline]\n\n"
-            f"[dim](Link di atas otomatis mengarahkan ke halaman login & persetujuan Google)[/dim]\n\n"
+            f"-> [bold green underline]http://127.0.0.1:{listen_port}[/bold green underline]\n\n"
+            f"[dim](Link above automatically redirects to Google sign-in & consent)[/dim]\n\n"
             f"Atau buka URL Google langsung:\n"
             f"[dim underline]{auth_url}[/dim underline]\n\n"
             f"Pilih akun Google yang ingin digunakan untuk profil [bold cyan]{profile_name}[/bold cyan].",
@@ -326,7 +326,7 @@ def login_flow(
     set_system_token(profile.to_token_payload())
 
     console.print(
-        f"[bold green]✓ Successfully logged in as [bold white]{email}[/bold white] "
+        f"[bold green]Successfully logged in as [bold white]{email}[/bold white] "
         f"for profile [bold cyan]{profile_name}[/bold cyan]![/bold green]"
     )
     return profile

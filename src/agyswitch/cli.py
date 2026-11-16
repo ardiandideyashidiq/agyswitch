@@ -219,7 +219,7 @@ def cmd_quotas(details: bool = False) -> None:
         console.print()
 
     if not details and results:
-        console.print("[dim]💡 Tip: Run 'agyswitch quotas --details' (or 'ags quotas -d') to list every individual model.[/dim]\n")
+        console.print("[dim]Tip: Run 'agyswitch quotas --details' (or 'ags quotas -d') to list every individual model.[/dim]\n")
 
 
 @cli.command("rename")
@@ -244,6 +244,18 @@ def cmd_delete(name: str) -> None:
         console.print(f"[bold green]Deleted profile '[bold cyan]{name}[/bold cyan]'.[/bold green]")
     else:
         console.print(f"[bold red]Profile '{name}' does not exist.[/bold red]")
+
+
+@cli.command("gui")
+def cmd_gui() -> None:
+    """Launch the agyswitch desktop GUI (PyQt6)."""
+    try:
+        from agyswitch.gui.app import run_gui
+        raise SystemExit(run_gui())
+    except ImportError as e:
+        console.print(f"[bold red]Failed to load GUI components:[/bold red] {e}")
+        console.print("[dim]Ensure PyQt6 is installed via: uv add PyQt6[/dim]")
+        raise click.Abort()
 
 
 def main() -> None:

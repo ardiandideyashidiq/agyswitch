@@ -81,17 +81,15 @@ class TestQuota(unittest.TestCase):
         future_weekly = (now + timedelta(days=4, hours=13)).isoformat().replace("+00:00", "Z")
         captured_headers = []
 
-        def fake_post(url, **kwargs):
-            captured_headers.append(kwargs.get("headers", {}))
-            resp = MagicMock()
-            resp.status_code = 200
+        def fake_post_json(url, payload, headers, timeout=10):
+            captured_headers.append(headers)
             if "loadCodeAssist" in url:
-                resp.json.return_value = {
+                return {
                     "paidTier": {"id": "PRO"},
                     "cloudaicompanionProject": "aicode-consumers",
                 }
-            elif "fetchAvailableModels" in url:
-                resp.json.return_value = {
+            if "fetchAvailableModels" in url:
+                return {
                     "models": {
                         "claude-sonnet-5-5-high": {
                             "displayName": "Claude Sonnet 5.5 (High)",
@@ -103,8 +101,8 @@ class TestQuota(unittest.TestCase):
                         },
                     }
                 }
-            elif "retrieveUserQuotaSummary" in url:
-                resp.json.return_value = {
+            if "retrieveUserQuotaSummary" in url:
+                return {
                     "groups": [
                         {
                             "displayName": "Gemini Models",
@@ -141,9 +139,7 @@ class TestQuota(unittest.TestCase):
                         },
                     ]
                 }
-            else:
-                resp.status_code = 404
-            return resp
+            return None
 
         profile = Profile(name="nobuff", email="nobuff@example.com", access_token="tok", refresh_token="ref")
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -151,7 +147,7 @@ class TestQuota(unittest.TestCase):
                 patch("agyswitch.quota.ensure_directories"),
                 patch("agyswitch.quota.CACHE_DIR", Path(tmpdir)),
                 patch("agyswitch.quota.refresh_profile_token", return_value="tok"),
-                patch("agyswitch.quota.requests.post", side_effect=fake_post),
+                patch("agyswitch.quota.post_json", side_effect=fake_post_json),
             ):
                 res = fetch_profile_quota(profile)
 

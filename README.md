@@ -7,7 +7,7 @@ Fast, zero-overhead profile and quota manager for the **Google Antigravity CLI (
 - **Browser Session Reuse**: Fast OAuth login via local loopback URL; pick existing signed-in accounts without re-entering credentials.
 - **Native `$HOME`**: Runs `agy` directly with real user environment (git, SSH, dotfiles, compilers intact).
 - **Secure Keyring**: Seamless Linux Secret Service, macOS Keychain, and token fallback.
-- **Live Quota Engine**: Real-time 5-hour rolling and weekly tier quota monitoring via `curl-cffi`.
+- **Live Quota Engine**: Real-time 5-hour rolling and weekly tier quota monitoring.
 - **Auto-Best Switcher**: Runs tasks using the profile with the highest available capacity.
 
 ## Quick Reference

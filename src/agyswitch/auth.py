@@ -7,10 +7,11 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from curl_cffi import requests
 from loguru import logger
 from rich.console import Console
 from rich.panel import Panel
+
+from agyswitch.http import get_json, post_form
 
 from agyswitch.config import (
     AUTH_ENDPOINT,
@@ -182,7 +183,7 @@ def exchange_code(
     client_id: str = DEFAULT_CLIENT_ID,
     client_secret: str = DEFAULT_CLIENT_SECRET,
 ) -> dict:
-    """Exchange authorization code for access and refresh tokens using curl_cffi."""
+    """Exchange authorization code for access and refresh tokens."""
     data = {
         "code": code,
         "client_id": client_id,
@@ -190,16 +191,11 @@ def exchange_code(
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
     }
-    resp = requests.post(
-        TOKEN_ENDPOINT,
-        data=data,
-        impersonate="chrome",
-        timeout=15,
-    )
-    if resp.status_code != 200:
-        raise RuntimeError(f"Token exchange failed (HTTP {resp.status_code}): {resp.text}")
+    status, body = post_form(TOKEN_ENDPOINT, data, timeout=15)
+    if status != 200:
+        raise RuntimeError(f"Token exchange failed (HTTP {status}): {body}")
 
-    return resp.json()
+    return json.loads(body)
 
 
 def extract_email_from_token(token_data: dict) -> str:
@@ -223,15 +219,10 @@ def extract_email_from_token(token_data: dict) -> str:
     access_token = token_data.get("access_token")
     if access_token:
         try:
-            resp = requests.get(
-                f"{TOKENINFO_ENDPOINT}?access_token={access_token}",
-                impersonate="chrome",
-                timeout=5,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                if "email" in data:
-                    return str(data["email"])
+            query = urllib.parse.urlencode({"access_token": access_token})
+            data = get_json(f"{TOKENINFO_ENDPOINT}?{query}", timeout=5)
+            if data and "email" in data:
+                return str(data["email"])
         except Exception as e:
             logger.debug(f"Failed querying tokeninfo: {e}")
 

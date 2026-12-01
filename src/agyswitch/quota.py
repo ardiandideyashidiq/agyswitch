@@ -3,7 +3,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
-from curl_cffi import requests
 from loguru import logger
 
 from agyswitch.config import (
@@ -18,6 +17,7 @@ from agyswitch.config import (
     TOKEN_ENDPOINT,
     ensure_directories,
 )
+from agyswitch.http import post_form, post_json
 from agyswitch.keyring import set_system_token
 from agyswitch.vault import Profile, get_active_profile, save_profile
 
@@ -72,19 +72,13 @@ def refresh_profile_token(
         "refresh_token": profile.refresh_token,
     }
 
-    resp = requests.post(
-        TOKEN_ENDPOINT,
-        data=data,
-        impersonate="chrome",
-        timeout=10,
-    )
-
-    if resp.status_code != 200:
+    status, body = post_form(TOKEN_ENDPOINT, data, timeout=10)
+    if status != 200:
         raise RuntimeError(
-            f"Failed to refresh token for '{profile.name}' (HTTP {resp.status_code}): {resp.text}"
+            f"Failed to refresh token for '{profile.name}' (HTTP {status}): {body}"
         )
 
-    res_data = resp.json()
+    res_data = json.loads(body)
     new_token = res_data.get("access_token")
     if not new_token:
         raise ValueError("No access_token returned in refresh response.")
@@ -165,40 +159,28 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
             pass
 
     def call_lca():
-        try:
-            r = requests.post(
-                LOAD_CODE_ASSIST_ENDPOINT,
-                headers=auth_headers,
-                json={"metadata": {"ideType": "ANTIGRAVITY", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}},
-                timeout=10,
-            )
-            return r.json() if r.status_code == 200 else None
-        except Exception:
-            return None
+        return post_json(
+            LOAD_CODE_ASSIST_ENDPOINT,
+            {"metadata": {"ideType": "ANTIGRAVITY", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}},
+            auth_headers,
+            timeout=10,
+        )
 
     def call_fam(proj: str):
-        try:
-            r = requests.post(
-                FETCH_AVAILABLE_MODELS_ENDPOINT,
-                headers=auth_headers,
-                json={"project": proj},
-                timeout=10,
-            )
-            return r.json() if r.status_code == 200 else None
-        except Exception:
-            return None
+        return post_json(
+            FETCH_AVAILABLE_MODELS_ENDPOINT,
+            {"project": proj},
+            auth_headers,
+            timeout=10,
+        )
 
     def call_uqs(proj: str):
-        try:
-            r = requests.post(
-                RETRIEVE_USER_QUOTA_SUMMARY_ENDPOINT,
-                headers=auth_headers,
-                json={"project": proj},
-                timeout=10,
-            )
-            return r.json() if r.status_code == 200 else None
-        except Exception:
-            return None
+        return post_json(
+            RETRIEVE_USER_QUOTA_SUMMARY_ENDPOINT,
+            {"project": proj},
+            auth_headers,
+            timeout=10,
+        )
 
     proj_id = cached_proj
     res_fam = None

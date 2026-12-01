@@ -128,7 +128,7 @@ def cmd_quotas(details: bool = False) -> None:
         console.print("[yellow]No profiles configured. Run 'agyswitch login <name>' to add one.[/yellow]")
         return
 
-    with console.status("[bold cyan]Fetching real-time quotas via curl-cffi...[/bold cyan]"):
+    with console.status("[bold cyan]Fetching real-time quotas...[/bold cyan]"):
         results = fetch_all_quotas(profiles)
 
     active_name = get_active_profile()

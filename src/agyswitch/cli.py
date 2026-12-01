@@ -265,18 +265,6 @@ def cmd_delete(name: str) -> None:
         console.print(f"[bold red]Profile '{name}' does not exist.[/bold red]")
 
 
-@cli.command("gui")
-def cmd_gui() -> None:
-    """Launch the agyswitch desktop GUI (PyQt6)."""
-    try:
-        from agyswitch.gui.app import run_gui
-        raise SystemExit(run_gui())
-    except ImportError as e:
-        console.print(f"[bold red]Failed to load GUI components:[/bold red] {e}")
-        console.print("[dim]Ensure PyQt6 is installed via: uv add PyQt6[/dim]")
-        raise click.Abort()
-
-
 def main() -> None:
     cli()
 

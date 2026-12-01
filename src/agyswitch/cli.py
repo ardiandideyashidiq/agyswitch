@@ -131,16 +131,37 @@ def cmd_quotas(details: bool = False) -> None:
     with console.status("[bold cyan]Fetching real-time quotas...[/bold cyan]"):
         results = fetch_all_quotas(profiles)
 
+    def _quota_rank_key(res: dict) -> tuple:
+        claude_min = min(
+            (m["percentage"] for m in res.get("models", []) if not m.get("is_gemini")),
+            default=0.0,
+        )
+        return (
+            0 if res.get("error") else 1,
+            res.get("min_gemini_quota", 0.0),
+            res.get("avg_gemini_quota", 0.0),
+            claude_min,
+            res.get("profile", ""),
+        )
+
+    results.sort(key=_quota_rank_key)
     active_name = get_active_profile()
 
-    for res in results:
+    for idx, res in enumerate(results):
+        rank = len(results) - idx
         prof_name = res["profile"]
         is_active = " [bold green](Active)[/bold green]" if prof_name == active_name else ""
         tier = res.get("tier", "STANDARD")
         email = res.get("email", "")
 
         if res.get("error"):
-            console.print(Panel(f"[red]Error: {res['error']}[/red]", title=f"{prof_name} ({email})", border_style="red"))
+            console.print(
+                Panel(
+                    f"[red]Error: {res['error']}[/red]",
+                    title=f"[bold white]#{rank}[/bold white] {prof_name} ({email})",
+                    border_style="red",
+                )
+            )
             continue
 
         models = res.get("models", [])
@@ -149,7 +170,7 @@ def cmd_quotas(details: bool = False) -> None:
 
         col1_header = "Model" if details else "Category"
         table = Table(
-            title=f"Profile: [bold cyan]{prof_name}[/bold cyan] ({email}) - Tier: [bold yellow]{tier}[/bold yellow]{is_active}",
+            title=f"[bold white]#{rank}[/bold white] Profile: [bold cyan]{prof_name}[/bold cyan] ({email}) - Tier: [bold yellow]{tier}[/bold yellow]{is_active}",
             border_style="blue",
             show_header=True,
             header_style="bold magenta",

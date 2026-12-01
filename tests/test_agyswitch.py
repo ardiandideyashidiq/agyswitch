@@ -236,6 +236,71 @@ class TestCli(unittest.TestCase):
         self.assertIn("50.0%", result.output)
         self.assertIn("4d 13h", result.output)
 
+    def test_quotas_sorts_best_profile_at_bottom(self):
+        from rich.console import Console
+
+        from agyswitch.cli import cli
+
+        p_best = Profile(name="ml", email="ml@example.com", access_token="tok", refresh_token="ref")
+        p_low = Profile(name="chi", email="chi@example.com", access_token="tok", refresh_token="ref")
+        mock_quotas = [
+            {
+                "profile": "ml",
+                "email": "ml@example.com",
+                "tier": "PRO",
+                "min_gemini_quota": 60.5,
+                "avg_gemini_quota": 60.5,
+                "error": None,
+                "models": [
+                    {
+                        "id": "gemini-3-flash",
+                        "name": "Gemini 3 Flash",
+                        "percentage": 60.5,
+                        "reset_str": "4h 32m",
+                        "five_hour_percentage": 88.2,
+                        "five_hour_reset_str": "4h 32m",
+                        "weekly_percentage": 60.5,
+                        "weekly_reset_str": "6d 8h",
+                        "is_gemini": True,
+                    }
+                ],
+            },
+            {
+                "profile": "chi",
+                "email": "chi@example.com",
+                "tier": "PRO",
+                "min_gemini_quota": 0.9,
+                "avg_gemini_quota": 0.9,
+                "error": None,
+                "models": [
+                    {
+                        "id": "gemini-3-flash",
+                        "name": "Gemini 3 Flash",
+                        "percentage": 0.9,
+                        "reset_str": "4h 59m",
+                        "five_hour_percentage": 100.0,
+                        "five_hour_reset_str": "4h 59m",
+                        "weekly_percentage": 0.9,
+                        "weekly_reset_str": "2d 1h",
+                        "is_gemini": True,
+                    }
+                ],
+            },
+        ]
+
+        runner = CliRunner()
+        with (
+            patch("agyswitch.cli.console", Console(width=120)),
+            patch("agyswitch.cli.list_profiles", return_value=[p_best, p_low]),
+            patch("agyswitch.cli.fetch_all_quotas", return_value=mock_quotas),
+            patch("agyswitch.cli.get_active_profile", return_value="ml"),
+        ):
+            result = runner.invoke(cli, ["quotas"])
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertLess(result.output.index("Profile: chi"), result.output.index("Profile: ml"))
+        self.assertLess(result.output.index("#2"), result.output.index("#1"))
+
 
 if __name__ == "__main__":
     unittest.main()

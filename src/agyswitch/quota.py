@@ -7,6 +7,8 @@ from curl_cffi import requests
 from loguru import logger
 
 from agyswitch.config import (
+    ANTIGRAVITY_CLIENT_VERSION,
+    ANTIGRAVITY_USER_AGENT,
     CACHE_DIR,
     DEFAULT_CLIENT_ID,
     DEFAULT_CLIENT_SECRET,
@@ -139,11 +141,13 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
         result["min_gemini_quota"] = 0.0
         return result
 
-    # CRITICAL: daily-cloudcode-pa.googleapis.com requires User-Agent: antigravity
+    # CRITICAL: daily-cloudcode-pa.googleapis.com requires versioned Antigravity headers for full group buckets
     auth_headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
-        "User-Agent": "antigravity",
+        "User-Agent": ANTIGRAVITY_USER_AGENT,
+        "X-Client-Name": "antigravity",
+        "X-Client-Version": ANTIGRAVITY_CLIENT_VERSION,
     }
 
     tier_cache_file = CACHE_DIR / f"tier_{profile.name}.json"
@@ -235,7 +239,7 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
     now_utc = datetime.now(UTC)
 
     # Process group limits (e.g. Claude & GPT weekly and 5h limits)
-    group_limits: dict[str, float] = {}
+    group_5h: dict[str, dict] = {}
     group_weekly: dict[str, dict] = {}
 
     if res_uqs and isinstance(res_uqs.get("groups"), list):
@@ -244,33 +248,48 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
             for bkt in grp.get("buckets", []):
                 window = (bkt.get("window") or "").lower()
                 bucket_id = (bkt.get("bucketId") or "").lower()
+                is_weekly_bkt = window == "weekly" or "weekly" in bucket_id
+                is_5h_bkt = window == "5h" or "5h" in bucket_id or "hour" in window or "five" in window
+                if not is_weekly_bkt and not is_5h_bkt:
+                    continue
+
+                is_disabled = bkt.get("disabled") is True
+                if is_disabled and is_weekly_bkt:
+                    continue
+
                 reset_str = bkt.get("resetTime")
 
                 reset_diff = 0.0
+                parsed_reset_str = "-"
                 if reset_str:
                     try:
                         dt = datetime.fromisoformat(reset_str.replace("Z", "+00:00"))
                         reset_diff = max(0.0, (dt - now_utc).total_seconds())
+                        parsed_reset_str = format_duration(reset_diff)
                     except Exception:
                         pass
 
                 # Protobuf 0.0 omission: if remainingFraction is absent and reset is future -> 0.0
-                if "remainingFraction" in bkt and bkt["remainingFraction"] is not None:
+                if is_disabled:
+                    rem_frac = 0.0
+                elif "remainingFraction" in bkt and bkt["remainingFraction"] is not None:
                     rem_frac = float(bkt["remainingFraction"])
                 else:
-                    rem_frac = 1.0 if reset_diff <= 0 else 0.0
+                    rem_frac = 1.0 if (not reset_str or reset_diff <= 0) else 0.0
 
                 pct = rem_frac * 100.0
-                group_limits[grp_name] = min(group_limits.get(grp_name, 100.0), pct)
+                bucket_info = {
+                    "group_name": grp.get("displayName", "Group"),
+                    "percentage": pct,
+                    "reset_diff": reset_diff,
+                    "reset_str": parsed_reset_str,
+                    "description": grp.get("description", ""),
+                }
 
-                if window == "weekly" or "weekly" in bucket_id:
-                    group_weekly[grp_name] = {
-                        "group_name": grp.get("displayName", "Group"),
-                        "percentage": pct,
-                        "reset_diff": reset_diff,
-                        "reset_str": format_duration(reset_diff),
-                        "description": grp.get("description", ""),
-                    }
+                if is_weekly_bkt:
+                    group_weekly[grp_name] = bucket_info
+                else:
+                    group_5h[grp_name] = bucket_info
 
     result["weekly_limits"] = list(group_weekly.values())
 
@@ -314,50 +333,46 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
         else:
             rem_frac = 1.0 if reset_diff <= 0 else 0.0
 
-        pct = rem_frac * 100.0
-
-        # Apply group quota limits if applicable
-        if any(term in name.lower() for term in ["claude", "gpt", "oss"]):
-            for g_name, g_pct in group_limits.items():
-                if "claude" in g_name or "gpt" in g_name or "3p" in g_name:
-                    pct = min(pct, g_pct)
-
-        dur_str = format_duration(reset_diff)
+        fam_pct = rem_frac * 100.0
+        fam_reset_str = format_duration(reset_diff)
         is_gemini = "gemini" in mid.lower() or "gemini" in name.lower()
-        if is_gemini:
-            gemini_percentages.append(pct)
-
-        # Check if model belongs to any group with weekly reset
-        model_weekly_str = "-"
-        model_weekly_pct = None
-
         is_3p = any(term in mid.lower() or term in name.lower() for term in ["claude", "gpt", "oss", "3p"])
-        for g_name, g_info in group_weekly.items():
-            if is_3p and any(term in g_name for term in ["claude", "gpt", "3p"]):
-                model_weekly_str = g_info["reset_str"]
-                model_weekly_pct = g_info["percentage"]
-                break
-            elif is_gemini and ("gemini" in g_name or "google" in g_name):
-                model_weekly_str = g_info["reset_str"]
-                model_weekly_pct = g_info["percentage"]
-                break
-            elif mid.lower() in g_info.get("description", "").lower() or name.lower() in g_info.get("description", "").lower():
-                model_weekly_str = g_info["reset_str"]
-                model_weekly_pct = g_info["percentage"]
-                break
 
-        # If model has no specific group weekly limit but the profile has an active weekly tier cycle,
-        # propagate the subscription tier's weekly reset to Gemini models as well.
-        if model_weekly_str == "-" and group_weekly:
-            primary_weekly = next(iter(group_weekly.values()))
-            model_weekly_str = primary_weekly["reset_str"]
-            model_weekly_pct = primary_weekly["percentage"]
+        def _match_group(group_map: dict[str, dict]) -> dict | None:
+            for g_name, g_info in group_map.items():
+                if is_3p and any(term in g_name for term in ["claude", "gpt", "3p"]):
+                    return g_info
+                if is_gemini and ("gemini" in g_name or "google" in g_name):
+                    return g_info
+                desc = g_info.get("description", "").lower()
+                if mid.lower() in desc or name.lower() in desc:
+                    return g_info
+            return None
+
+        matched_5h = _match_group(group_5h)
+        matched_weekly = _match_group(group_weekly)
+
+        five_hour_pct = matched_5h["percentage"] if matched_5h is not None else fam_pct
+        five_hour_reset_str = (
+            matched_5h["reset_str"]
+            if matched_5h is not None and matched_5h["reset_str"] != "-"
+            else fam_reset_str
+        )
+
+        model_weekly_pct = matched_weekly["percentage"] if matched_weekly is not None else None
+        model_weekly_str = matched_weekly["reset_str"] if matched_weekly is not None else "-"
+
+        effective_pct = min(five_hour_pct, model_weekly_pct) if model_weekly_pct is not None else five_hour_pct
+        if is_gemini:
+            gemini_percentages.append(effective_pct)
 
         parsed_models.append({
             "id": mid,
             "name": name,
-            "percentage": pct,
-            "reset_str": dur_str,
+            "percentage": effective_pct,
+            "reset_str": five_hour_reset_str,
+            "five_hour_percentage": five_hour_pct,
+            "five_hour_reset_str": five_hour_reset_str,
             "weekly_reset_str": model_weekly_str,
             "weekly_percentage": model_weekly_pct,
             "is_gemini": is_gemini,

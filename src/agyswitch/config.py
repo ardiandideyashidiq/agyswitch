@@ -88,6 +88,9 @@ LOAD_CODE_ASSIST_ENDPOINT = f"{CLOUDCODE_BASE_URL}:loadCodeAssist"
 FETCH_AVAILABLE_MODELS_ENDPOINT = f"{CLOUDCODE_BASE_URL}:fetchAvailableModels"
 RETRIEVE_USER_QUOTA_SUMMARY_ENDPOINT = f"{CLOUDCODE_BASE_URL}:retrieveUserQuotaSummary"
 
+ANTIGRAVITY_CLIENT_VERSION = "2.33.0"
+ANTIGRAVITY_USER_AGENT = f"antigravity/hub/{ANTIGRAVITY_CLIENT_VERSION} darwin/arm64"
+
 
 def ensure_directories() -> None:
     """Ensure all required configuration and cache directories exist."""

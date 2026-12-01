@@ -1,10 +1,13 @@
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+
+from click.testing import CliRunner
 
 from agyswitch.auth import build_auth_url, extract_email_from_token, find_free_port
-from agyswitch.quota import format_duration
+from agyswitch.quota import fetch_profile_quota, format_duration
 from agyswitch.vault import Profile, delete_profile, list_profiles, load_profile, save_profile
 
 
@@ -71,6 +74,107 @@ class TestQuota(unittest.TestCase):
         self.assertEqual(format_duration(86400), "1d 0h")
         self.assertEqual(format_duration(580000), "6d 17h")
 
+    def test_fetch_profile_quota_5h_and_weekly(self):
+        now = datetime.now(UTC)
+        future_5h = (now + timedelta(hours=4, minutes=59)).isoformat().replace("+00:00", "Z")
+        future_gemini_weekly = (now + timedelta(days=6, hours=9)).isoformat().replace("+00:00", "Z")
+        future_weekly = (now + timedelta(days=4, hours=13)).isoformat().replace("+00:00", "Z")
+        captured_headers = []
+
+        def fake_post(url, **kwargs):
+            captured_headers.append(kwargs.get("headers", {}))
+            resp = MagicMock()
+            resp.status_code = 200
+            if "loadCodeAssist" in url:
+                resp.json.return_value = {
+                    "paidTier": {"id": "PRO"},
+                    "cloudaicompanionProject": "aicode-consumers",
+                }
+            elif "fetchAvailableModels" in url:
+                resp.json.return_value = {
+                    "models": {
+                        "claude-sonnet-5-5-high": {
+                            "displayName": "Claude Sonnet 5.5 (High)",
+                            "quotaInfo": {"remainingFraction": 1, "resetTime": future_5h},
+                        },
+                        "gemini-3-flash": {
+                            "displayName": "Gemini 3 Flash",
+                            "quotaInfo": {"remainingFraction": 0.026, "resetTime": future_5h},
+                        },
+                    }
+                }
+            elif "retrieveUserQuotaSummary" in url:
+                resp.json.return_value = {
+                    "groups": [
+                        {
+                            "displayName": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "bucketId": "gemini-weekly",
+                                    "window": "weekly",
+                                    "resetTime": future_gemini_weekly,
+                                    "remainingFraction": 0.62,
+                                },
+                                {
+                                    "bucketId": "gemini-5h",
+                                    "window": "5h",
+                                    "resetTime": future_5h,
+                                    "remainingFraction": 0.95,
+                                },
+                            ],
+                        },
+                        {
+                            "displayName": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "bucketId": "3p-weekly",
+                                    "window": "weekly",
+                                    "resetTime": future_weekly,
+                                    "remainingFraction": 0.5,
+                                },
+                                {
+                                    "bucketId": "3p-5h",
+                                    "window": "5h",
+                                    "remainingFraction": 1,
+                                },
+                            ],
+                        },
+                    ]
+                }
+            else:
+                resp.status_code = 404
+            return resp
+
+        profile = Profile(name="nobuff", email="nobuff@example.com", access_token="tok", refresh_token="ref")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                patch("agyswitch.quota.ensure_directories"),
+                patch("agyswitch.quota.CACHE_DIR", Path(tmpdir)),
+                patch("agyswitch.quota.refresh_profile_token", return_value="tok"),
+                patch("agyswitch.quota.requests.post", side_effect=fake_post),
+            ):
+                res = fetch_profile_quota(profile)
+
+        self.assertTrue(captured_headers)
+        for hdrs in captured_headers:
+            self.assertEqual(hdrs.get("X-Client-Name"), "antigravity")
+            self.assertIn("X-Client-Version", hdrs)
+
+        by_id = {m["id"]: m for m in res["models"]}
+        claude = by_id["claude-sonnet-5-5-high"]
+        gemini = by_id["gemini-3-flash"]
+
+        self.assertEqual(claude["five_hour_percentage"], 100.0)
+        self.assertEqual(claude["weekly_percentage"], 50.0)
+        self.assertNotEqual(claude["weekly_reset_str"], "-")
+        self.assertEqual(claude["percentage"], 50.0)
+
+        self.assertEqual(gemini["five_hour_percentage"], 95.0)
+        self.assertEqual(gemini["weekly_percentage"], 62.0)
+        self.assertNotEqual(gemini["weekly_reset_str"], "-")
+        self.assertNotEqual(gemini["weekly_reset_str"], claude["weekly_reset_str"])
+        self.assertEqual(gemini["percentage"], 62.0)
+
 
 class TestCli(unittest.TestCase):
     def test_b_alias_for_best(self):
@@ -78,6 +182,63 @@ class TestCli(unittest.TestCase):
 
         self.assertIn("best", cli.commands)
         self.assertIn("b", cli.commands)
+
+    def test_quotas_displays_5h_and_weekly_columns(self):
+        from agyswitch.cli import cli
+
+        mock_profile = Profile(name="nobuff", email="nobuff@example.com", access_token="tok", refresh_token="ref")
+        mock_quota = [
+            {
+                "profile": "nobuff",
+                "email": "nobuff@example.com",
+                "tier": "PRO",
+                "error": None,
+                "models": [
+                    {
+                        "id": "gemini-3-flash",
+                        "name": "Gemini 3 Flash",
+                        "percentage": 2.6,
+                        "reset_str": "4h 59m",
+                        "five_hour_percentage": 2.6,
+                        "five_hour_reset_str": "4h 59m",
+                        "weekly_percentage": None,
+                        "weekly_reset_str": "-",
+                        "is_gemini": True,
+                    },
+                    {
+                        "id": "claude-sonnet-5-5-high",
+                        "name": "Claude Sonnet 5.5 (High)",
+                        "percentage": 50.0,
+                        "reset_str": "4h 59m",
+                        "five_hour_percentage": 100.0,
+                        "five_hour_reset_str": "4h 59m",
+                        "weekly_percentage": 50.0,
+                        "weekly_reset_str": "4d 13h",
+                        "is_gemini": False,
+                    },
+                ],
+            }
+        ]
+
+        from rich.console import Console
+
+        runner = CliRunner()
+        with (
+            patch("agyswitch.cli.console", Console(width=120)),
+            patch("agyswitch.cli.list_profiles", return_value=[mock_profile]),
+            patch("agyswitch.cli.fetch_all_quotas", return_value=mock_quota),
+            patch("agyswitch.cli.get_active_profile", return_value="nobuff"),
+        ):
+            result = runner.invoke(cli, ["quotas"])
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("5h Limit", result.output)
+        self.assertIn("5h Reset", result.output)
+        self.assertIn("Weekly Limit", result.output)
+        self.assertIn("Weekly Reset", result.output)
+        self.assertIn("100.0%", result.output)
+        self.assertIn("50.0%", result.output)
+        self.assertIn("4d 13h", result.output)
 
 
 if __name__ == "__main__":

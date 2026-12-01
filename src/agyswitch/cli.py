@@ -154,15 +154,21 @@ def cmd_quotas(details: bool = False) -> None:
             show_header=True,
             header_style="bold magenta",
         )
-        table.add_column(col1_header, style="white", min_width=24)
-        table.add_column("Quota Available", justify="right", width=18)
-        table.add_column("Reset In", justify="center", width=10)
-        table.add_column("Weekly Reset", justify="center", width=14)
+        table.add_column(col1_header, style="white", min_width=22)
+        table.add_column("5h Limit", justify="right", width=18)
+        table.add_column("5h Reset", justify="center", width=10)
+        table.add_column("Weekly Limit", justify="right", width=18)
+        table.add_column("Weekly Reset", justify="center", width=12)
 
         def _format_bar(pct: float) -> str:
             color = "green" if pct > 40 else ("yellow" if pct > 15 else "red")
             bar_len = int(pct / 10)
             return f"[{color}]{'█' * bar_len}{'░' * (10 - bar_len)}[/] {pct:5.1f}%"
+
+        def _format_optional_bar(pct: float | None) -> str:
+            if pct is None:
+                return "[dim]-[/dim]"
+            return _format_bar(pct)
 
         def _format_weekly(weekly_str: str, wpct: float | None) -> str:
             if weekly_str and weekly_str != "-":
@@ -174,45 +180,58 @@ def cmd_quotas(details: bool = False) -> None:
                     return f"[cyan]{weekly_str}[/cyan]"
             return "[dim]-[/dim]"
 
+        def _add_summary_row(label: str, group_models: list[dict]) -> None:
+            pct_5h = min(m.get("five_hour_percentage", m["percentage"]) for m in group_models)
+            reset_5h = group_models[0].get("five_hour_reset_str", group_models[0].get("reset_str", "-"))
+            wpcts = [m["weekly_percentage"] for m in group_models if m.get("weekly_percentage") is not None]
+            w_pct = min(wpcts) if wpcts else None
+            w_reset = group_models[0].get("weekly_reset_str", "-")
+            table.add_row(
+                label,
+                _format_bar(pct_5h),
+                reset_5h,
+                _format_optional_bar(w_pct),
+                _format_weekly(w_reset, w_pct),
+            )
+
         if not models:
-            table.add_row("[dim]No model quotas returned[/dim]", "[yellow]N/A[/yellow]", "-", "-")
+            table.add_row("[dim]No model quotas returned[/dim]", "[yellow]N/A[/yellow]", "-", "[dim]-[/dim]", "-")
         elif not details:
             # Summary view: GEMINI MODELS & CLAUDE AND GPT MODELS
             if gemini_models:
-                g_pct = min(m["percentage"] for m in gemini_models)
-                g_reset = gemini_models[0]["reset_str"]
-                g_weekly = gemini_models[0].get("weekly_reset_str", "-")
-                g_wpct = gemini_models[0].get("weekly_percentage")
-                table.add_row("GEMINI MODELS", _format_bar(g_pct), g_reset, _format_weekly(g_weekly, g_wpct))
-
+                _add_summary_row("GEMINI MODELS", gemini_models)
             if claude_gpt_models:
-                c_pct = min(m["percentage"] for m in claude_gpt_models)
-                c_reset = claude_gpt_models[0]["reset_str"]
-                c_weekly = claude_gpt_models[0].get("weekly_reset_str", "-")
-                c_wpct = claude_gpt_models[0].get("weekly_percentage")
-                table.add_row("CLAUDE AND GPT MODELS", _format_bar(c_pct), c_reset, _format_weekly(c_weekly, c_wpct))
+                _add_summary_row("CLAUDE AND GPT MODELS", claude_gpt_models)
         else:
             # Detailed view: list every model under its group
             if gemini_models:
-                table.add_row("[bold cyan]GEMINI MODELS[/bold cyan]", "", "", "")
+                table.add_row("[bold cyan]GEMINI MODELS[/bold cyan]", "", "", "", "")
                 for m in gemini_models:
+                    pct_5h = m.get("five_hour_percentage", m["percentage"])
+                    reset_5h = m.get("five_hour_reset_str", m.get("reset_str", "-"))
+                    w_pct = m.get("weekly_percentage")
                     table.add_row(
                         f"  {m['name']}",
-                        _format_bar(m["percentage"]),
-                        m["reset_str"],
-                        _format_weekly(m.get("weekly_reset_str", "-"), m.get("weekly_percentage")),
+                        _format_bar(pct_5h),
+                        reset_5h,
+                        _format_optional_bar(w_pct),
+                        _format_weekly(m.get("weekly_reset_str", "-"), w_pct),
                     )
 
             if claude_gpt_models:
                 if gemini_models:
                     table.add_section()
-                table.add_row("[bold magenta]CLAUDE AND GPT MODELS[/bold magenta]", "", "", "")
+                table.add_row("[bold magenta]CLAUDE AND GPT MODELS[/bold magenta]", "", "", "", "")
                 for m in claude_gpt_models:
+                    pct_5h = m.get("five_hour_percentage", m["percentage"])
+                    reset_5h = m.get("five_hour_reset_str", m.get("reset_str", "-"))
+                    w_pct = m.get("weekly_percentage")
                     table.add_row(
                         f"  {m['name']}",
-                        _format_bar(m["percentage"]),
-                        m["reset_str"],
-                        _format_weekly(m.get("weekly_reset_str", "-"), m.get("weekly_percentage")),
+                        _format_bar(pct_5h),
+                        reset_5h,
+                        _format_optional_bar(w_pct),
+                        _format_weekly(m.get("weekly_reset_str", "-"), w_pct),
                     )
 
         console.print(table)

@@ -301,6 +301,78 @@ class TestCli(unittest.TestCase):
         self.assertLess(result.output.index("Profile: chi"), result.output.index("Profile: ml"))
         self.assertLess(result.output.index("#2"), result.output.index("#1"))
 
+    def test_fetch_profile_quota_force_refresh_tier(self):
+        import json
+        import time
+
+        def fake_post_json(url, payload, headers, timeout=10):
+            if "loadCodeAssist" in url:
+                return {
+                    "paidTier": {"id": "free-tier", "name": "Antigravity Starter Quota"},
+                    "cloudaicompanionProject": "aicode-consumers",
+                }
+            if "fetchAvailableModels" in url:
+                return {"models": {}}
+            if "retrieveUserQuotaSummary" in url:
+                return {"groups": []}
+            return None
+
+        profile = Profile(name="ml", email="ml@example.com", access_token="tok", refresh_token="ref")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_file = Path(tmpdir) / "tier_ml.json"
+            cache_file.write_text(json.dumps({"tier": "PRO", "proj_id": "aicode-consumers", "time": time.time()}))
+            with (
+                patch("agyswitch.quota.ensure_directories"),
+                patch("agyswitch.quota.CACHE_DIR", Path(tmpdir)),
+                patch("agyswitch.quota.refresh_profile_token", return_value="tok"),
+                patch("agyswitch.quota.post_json", side_effect=fake_post_json),
+            ):
+                res = fetch_profile_quota(profile, force_refresh_tier=True)
+
+            self.assertEqual(res["tier"], "STARTER")
+            updated = json.loads(cache_file.read_text())
+            self.assertEqual(updated["tier"], "STARTER")
+
+    def test_cli_refresh_all_and_single(self):
+        from rich.console import Console
+        from agyswitch.cli import cli
+
+        p1 = Profile(name="ikan", email="ikan@example.com", access_token="t1", refresh_token="r1")
+        p2 = Profile(name="ml", email="ml@example.com", access_token="t2", refresh_token="r2")
+
+        runner = CliRunner()
+        with (
+            patch("agyswitch.cli.console", Console(width=120)),
+            patch("agyswitch.cli.list_profiles", return_value=[p1, p2]),
+            patch(
+                "agyswitch.cli.fetch_all_quotas",
+                return_value=[
+                    {"profile": "ikan", "email": "ikan@example.com", "tier": "PRO", "error": None},
+                    {"profile": "ml", "email": "ml@example.com", "tier": "STARTER", "error": None},
+                ],
+            ) as mock_fetch,
+        ):
+            result = runner.invoke(cli, ["refresh"])
+
+        self.assertEqual(result.exit_code, 0)
+        mock_fetch.assert_called_once_with([p1, p2], force_refresh_token=True, force_refresh_tier=True)
+        self.assertIn("ikan", result.output)
+        self.assertIn("PRO", result.output)
+        self.assertIn("STARTER", result.output)
+
+        with (
+            patch("agyswitch.cli.console", Console(width=120)),
+            patch("agyswitch.cli.load_profile", return_value=p1),
+            patch(
+                "agyswitch.cli.fetch_all_quotas",
+                return_value=[{"profile": "ikan", "email": "ikan@example.com", "tier": "PRO", "error": None}],
+            ) as mock_fetch_single,
+        ):
+            result_single = runner.invoke(cli, ["refresh", "ikan"])
+
+        self.assertEqual(result_single.exit_code, 0)
+        mock_fetch_single.assert_called_once_with([p1], force_refresh_token=True, force_refresh_tier=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -107,12 +107,18 @@ def _get_tier_label(paid_tier: dict | None, curr_tier: dict | None) -> str:
         return "ULTRA"
     if "PRO" in t:
         return "PRO"
+    if "STARTER" in t:
+        return "STARTER"
     if "STANDARD" in t or "DEFAULT" in t or "FREE" in t:
         return "STANDARD"
     return t.replace("TIER_", "")
 
 
-def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> dict:
+def fetch_profile_quota(
+    profile: Profile,
+    force_refresh_token: bool = False,
+    force_refresh_tier: bool = False,
+) -> dict:
     """Fetch quota usage and limits for a single profile."""
     ensure_directories()
     result = {
@@ -148,7 +154,7 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
     cached_tier = None
     cached_proj = "aicode-consumers"
 
-    if tier_cache_file.exists():
+    if not force_refresh_tier and tier_cache_file.exists():
         try:
             with open(tier_cache_file, encoding="utf-8") as f:
                 cdata = json.load(f)
@@ -383,9 +389,22 @@ def fetch_profile_quota(profile: Profile, force_refresh_token: bool = False) -> 
     return result
 
 
-def fetch_all_quotas(profiles: list[Profile]) -> list[dict]:
+def fetch_all_quotas(
+    profiles: list[Profile],
+    force_refresh_token: bool = False,
+    force_refresh_tier: bool = False,
+) -> list[dict]:
     """Fetch quotas across multiple profiles in parallel."""
     if not profiles:
         return []
     with ThreadPoolExecutor(max_workers=min(8, len(profiles))) as executor:
-        return list(executor.map(fetch_profile_quota, profiles))
+        return list(
+            executor.map(
+                lambda p: fetch_profile_quota(
+                    p,
+                    force_refresh_token=force_refresh_token,
+                    force_refresh_tier=force_refresh_tier,
+                ),
+                profiles,
+            )
+        )

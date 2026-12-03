@@ -13,6 +13,7 @@ from agyswitch.vault import (
     delete_profile,
     get_active_profile,
     list_profiles,
+    load_profile,
     rename_profile,
     save_profile,
 )
@@ -260,6 +261,40 @@ def cmd_quotas(details: bool = False) -> None:
 
     if not details and results:
         console.print("[dim]Tip: Run 'agyswitch quotas --details' (or 'ags quotas -d') to list every individual model.[/dim]\n")
+
+
+@cli.command("refresh")
+@click.argument("name", required=False)
+def cmd_refresh(name: str | None = None) -> None:
+    """Force refresh tokens and tier cache from upstream API."""
+    if name:
+        profile = load_profile(name)
+        if not profile:
+            console.print(f"[bold red]Profile '{name}' not found.[/bold red]")
+            raise click.Abort()
+        profiles = [profile]
+    else:
+        profiles = list_profiles()
+        if not profiles:
+            console.print("[yellow]No profiles configured. Run 'agyswitch login <name>' to add one.[/yellow]")
+            return
+
+    with console.status("[bold cyan]Refreshing tokens and tier metadata...[/bold cyan]"):
+        results = fetch_all_quotas(profiles, force_refresh_token=True, force_refresh_tier=True)
+
+    table = Table(title="Refreshed Profiles", border_style="cyan")
+    table.add_column("Profile", style="bold cyan")
+    table.add_column("Email", style="white")
+    table.add_column("Tier", style="bold yellow")
+    table.add_column("Status")
+
+    for res in results:
+        if res.get("error"):
+            table.add_row(res["profile"], res.get("email", ""), "-", f"[red]{res['error']}[/red]")
+        else:
+            table.add_row(res["profile"], res.get("email", ""), res.get("tier", "STANDARD"), "[green]OK[/green]")
+
+    console.print(table)
 
 
 @cli.command("rename")

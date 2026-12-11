@@ -507,5 +507,72 @@ class TestCli(unittest.TestCase):
         mock_fetch_single.assert_called_once_with([p1], force_refresh_token=True, force_refresh_tier=True)
 
 
+class TestDesktopAndWeb(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "agyswitch.db"
+        self.desktop_db = Path(self.temp_dir.name) / "state.vscdb"
+        self.p_db = patch("agyswitch.config.DB_FILE", self.db_path)
+        self.p_desktop = patch("agyswitch.config.DESKTOP_STATE_DB", self.desktop_db)
+        self.p_db.start()
+        self.p_desktop.start()
+
+    def tearDown(self):
+        self.p_desktop.stop()
+        self.p_db.stop()
+        self.temp_dir.cleanup()
+
+    def test_desktop_sync_and_read(self):
+        import sqlite3
+
+        from agyswitch.desktop import read_desktop_auth, sync_profile_to_desktop
+
+        # Create an empty state.vscdb with ItemTable
+        conn = sqlite3.connect(str(self.desktop_db))
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        conn.commit()
+        conn.close()
+
+        prof = Profile(
+            name="desk",
+            email="desk@example.com",
+            access_token="acc_desk",
+            refresh_token="ref_desk",
+            expiry="2027-01-01T00:00:00+00:00",
+        )
+        self.assertTrue(sync_profile_to_desktop(prof, db_path=self.desktop_db))
+
+        payload = read_desktop_auth(db_path=self.desktop_db)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["id_token_email"], "desk@example.com")
+        self.assertEqual(payload["token"]["access_token"], "acc_desk")
+        self.assertEqual(payload["token"]["refresh_token"], "ref_desk")
+
+    def test_web_api_endpoints(self):
+        from agyswitch.web import (
+            RenameRequest,
+            api_delete_profile,
+            api_list_profiles,
+            api_rename_profile,
+            index,
+        )
+
+        html = index()
+        self.assertIn("agyswitch", html)
+
+        save_profile(Profile(name="web1", email="web1@example.com", access_token="t1", refresh_token="r1"))
+        res = api_list_profiles()
+        self.assertEqual(len(res["profiles"]), 1)
+        self.assertEqual(res["profiles"][0]["name"], "web1")
+
+        renamed = api_rename_profile("web1", RenameRequest(new_name="web2"))
+        self.assertTrue(renamed["ok"])
+        self.assertEqual(api_list_profiles()["profiles"][0]["name"], "web2")
+
+        deleted = api_delete_profile("web2")
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(len(api_list_profiles()["profiles"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@ import subprocess
 from loguru import logger
 from rich.console import Console
 
+from agyswitch.desktop import restart_desktop, sync_profile_to_desktop
 from agyswitch.history import record_switch
 from agyswitch.keyring import get_system_token, set_system_token
 from agyswitch.quota import fetch_all_quotas, refresh_profile_token
@@ -18,7 +19,12 @@ from agyswitch.vault import (
 console = Console()
 
 
-def switch_profile(profile_name: str, verbose: bool = True) -> Profile:
+def switch_profile(
+    profile_name: str,
+    verbose: bool = True,
+    sync_desktop: bool = True,
+    restart_desktop_app: bool = False,
+) -> Profile:
     """Switch the active system credentials to the specified profile."""
     profile = load_profile(profile_name)
     if not profile:
@@ -33,11 +39,20 @@ def switch_profile(profile_name: str, verbose: bool = True) -> Profile:
     # Set as active profile in vault & sync to system credential store
     set_active_profile(profile.name)
     set_system_token(profile.to_token_payload())
+
+    desktop_synced = False
+    if sync_desktop:
+        desktop_synced = sync_profile_to_desktop(profile)
+
+    if restart_desktop_app:
+        restart_desktop()
+
     record_switch(profile.name, profile.email, source="manual" if verbose else "runner")
 
     if verbose:
+        extra = " + Antigravity Desktop" if desktop_synced else ""
         console.print(
-            f"[bold green]Switched active Antigravity profile to [bold cyan]{profile.name}[/bold cyan] "
+            f"[bold green]Switched active Antigravity profile{extra} to [bold cyan]{profile.name}[/bold cyan] "
             f"([white]{profile.email}[/white])[/bold green]"
         )
     return profile
@@ -45,7 +60,7 @@ def switch_profile(profile_name: str, verbose: bool = True) -> Profile:
 
 def run_profile(profile_name: str, agy_args: list[str]) -> int:
     """Stage profile token, run agy natively with real $HOME, and sync back updated tokens."""
-    agy_bin = shutil.which("agy")
+    agy_bin = shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd")
     if not agy_bin:
         console.print("[bold red]Error:[/bold red] 'agy' executable not found in PATH.")
         return 1

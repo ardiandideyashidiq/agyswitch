@@ -2,20 +2,52 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
+
+
+def _default_config_dir() -> Path:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "agyswitch"
+        return Path.home() / "AppData" / "Roaming" / "agyswitch"
+    return Path.home() / ".config" / "agyswitch"
+
+
+def _default_desktop_state_db() -> Path:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "Antigravity" / "User" / "globalStorage" / "state.vscdb"
+    if sys.platform == "darwin":
+        return (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "Antigravity"
+            / "User"
+            / "globalStorage"
+            / "state.vscdb"
+        )
+    return Path.home() / ".config" / "Antigravity" / "User" / "globalStorage" / "state.vscdb"
+
 
 # Base paths
 HOME = Path.home()
-CONFIG_DIR = Path(os.environ.get("AGYSWITCH_CONFIG_DIR", HOME / ".config" / "agyswitch"))
+CONFIG_DIR = Path(os.environ.get("AGYSWITCH_CONFIG_DIR", _default_config_dir()))
 DB_FILE = CONFIG_DIR / "agyswitch.db"
 PROFILES_DIR = CONFIG_DIR / "profiles"
 CACHE_DIR = CONFIG_DIR / "cache"
 ACTIVE_PROFILE_FILE = CONFIG_DIR / "active_profile"
 
-# Gemini / Antigravity paths
+# Gemini / Antigravity CLI paths
 GEMINI_DIR = Path(os.environ.get("AGY_DATA_DIR", HOME / ".gemini" / "antigravity-cli"))
 TOKEN_FILE = GEMINI_DIR / "antigravity-oauth-token"
 CONVERSATION_SUMMARIES_DB = GEMINI_DIR / "conversation_summaries.db"
+
+# Antigravity Desktop IDE paths
+DESKTOP_STATE_DB = Path(os.environ.get("AGY_DESKTOP_STATE_DB", _default_desktop_state_db()))
 
 
 def _resolve_oauth_credentials() -> tuple[str, str]:
@@ -39,7 +71,7 @@ def _resolve_oauth_credentials() -> tuple[str, str]:
             pass
 
     # Extract dynamically from installed agy binary
-    agy_path = shutil.which("agy")
+    agy_path = shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd")
     if agy_path and os.path.exists(agy_path):
         try:
             with open(agy_path, "rb") as f:

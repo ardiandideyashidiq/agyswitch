@@ -5,6 +5,13 @@ from rich.panel import Panel
 from rich.table import Table
 
 from agyswitch.auth import login_flow
+from agyswitch.desktop import (
+    find_desktop_executable,
+    get_desktop_state_db,
+    is_desktop_installed,
+    read_desktop_auth,
+    restart_desktop,
+)
 from agyswitch.keyring import get_system_token
 from agyswitch.quota import fetch_all_quotas
 from agyswitch.runner import run_best, run_profile, switch_profile
@@ -48,17 +55,30 @@ def cmd_login(name: str, open_browser: bool, port: int | None) -> None:
 
 @cli.command("import")
 @click.argument("name")
-def cmd_import(name: str) -> None:
+@click.option(
+    "--from-desktop",
+    is_flag=True,
+    default=False,
+    help="Import active credentials from Antigravity Desktop IDE (state.vscdb).",
+)
+def cmd_import(name: str, from_desktop: bool = False) -> None:
     """Import active machine credentials into a named profile."""
-    system_tok = get_system_token()
-    if not system_tok:
-        console.print("[bold red]No active Antigravity credentials found on this machine.[/bold red]")
-        raise click.Abort()
+    if from_desktop:
+        system_tok = read_desktop_auth()
+        if not system_tok:
+            console.print("[bold red]No active Antigravity Desktop credentials found.[/bold red]")
+            raise click.Abort()
+    else:
+        system_tok = get_system_token()
+        if not system_tok:
+            console.print("[bold red]No active Antigravity credentials found on this machine.[/bold red]")
+            raise click.Abort()
 
     profile = Profile.from_token_payload(name, system_tok)
     save_profile(profile)
+    src_label = "Antigravity Desktop" if from_desktop else "active CLI"
     console.print(
-        f"[bold green]Imported active credentials into profile [bold cyan]{name}[/bold cyan] "
+        f"[bold green]Imported {src_label} credentials into profile [bold cyan]{name}[/bold cyan] "
         f"([white]{profile.email}[/white]).[/bold green]"
     )
 
@@ -87,10 +107,12 @@ def cmd_list() -> None:
 
 @cli.command("switch")
 @click.argument("name")
-def cmd_switch(name: str) -> None:
-    """Switch active profile for normal 'agy' CLI usage."""
+@click.option("--no-desktop", is_flag=True, default=False, help="Do not sync credentials to Antigravity Desktop IDE.")
+@click.option("--restart-desktop", is_flag=True, default=False, help="Restart Antigravity Desktop IDE after switching.")
+def cmd_switch(name: str, no_desktop: bool = False, restart_desktop: bool = False) -> None:
+    """Switch active profile for Antigravity CLI and Desktop IDE."""
     try:
-        switch_profile(name)
+        switch_profile(name, sync_desktop=not no_desktop, restart_desktop_app=restart_desktop)
     except Exception as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
         raise click.Abort()
@@ -319,6 +341,50 @@ def cmd_delete(name: str) -> None:
         console.print(f"[bold green]Deleted profile '[bold cyan]{name}[/bold cyan]'.[/bold green]")
     else:
         console.print(f"[bold red]Profile '{name}' does not exist.[/bold red]")
+
+
+@cli.command("desktop")
+@click.option("--restart", is_flag=True, default=False, help="Restart/launch Antigravity Desktop IDE.")
+def cmd_desktop(restart: bool = False) -> None:
+    """Inspect or restart Antigravity Desktop IDE integration."""
+    if restart:
+        if restart_desktop(launch_if_stopped=True):
+            console.print("[bold green]Restarted Antigravity Desktop IDE.[/bold green]")
+        else:
+            console.print("[bold red]Antigravity Desktop executable not found.[/bold red]")
+            raise click.Abort()
+        return
+
+    db_path = get_desktop_state_db()
+    exe = find_desktop_executable()
+    installed = is_desktop_installed()
+    console.print(f"[bold cyan]Antigravity Desktop[/bold cyan]: {'[green]Detected[/green]' if installed else '[yellow]Not detected[/yellow]'}")
+    console.print(f"  State DB   : {db_path} ({'[green]exists[/green]' if db_path.is_file() else '[dim]missing[/dim]'})")
+    console.print(f"  Executable : {' '.join(exe) if exe else '[dim]not found[/dim]'}")
+
+
+@cli.command("web")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Host interface to bind.")
+@click.option("--port", type=int, default=8765, show_default=True, help="Port to serve the Web UI on.")
+@click.option("--no-open", is_flag=True, default=False, help="Do not automatically open the browser.")
+def cmd_web(host: str, port: int, no_open: bool) -> None:
+    """Launch the local FastAPI Web UI dashboard."""
+    from agyswitch.web import run_web_server
+
+    console.print(f"[bold green]Starting agyswitch Web UI at [underline]http://{host}:{port}[/underline][/bold green]")
+    run_web_server(host=host, port=port, open_browser=not no_open)
+
+
+@cli.command("ui")
+@click.option("--host", default="127.0.0.1", show_default=True, help="Host interface to bind.")
+@click.option("--port", type=int, default=8765, show_default=True, help="Port to serve the Web UI on.")
+@click.option("--no-open", is_flag=True, default=False, help="Do not automatically open the browser.")
+def cmd_ui(host: str, port: int, no_open: bool) -> None:
+    """Short alias for 'web' (launch the local Web UI dashboard)."""
+    from agyswitch.web import run_web_server
+
+    console.print(f"[bold green]Starting agyswitch Web UI at [underline]http://{host}:{port}[/underline][/bold green]")
+    run_web_server(host=host, port=port, open_browser=not no_open)
 
 
 def main() -> None:

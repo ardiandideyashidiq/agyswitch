@@ -5,7 +5,7 @@ import socket
 import threading
 import urllib.parse
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from loguru import logger
 from rich.console import Console
@@ -47,6 +47,10 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
     auth_state: str | None = None
     auth_url: str | None = None
     done_event = threading.Event()
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(10)
 
     def log_message(self, format: str, *args) -> None:
         # Suppress standard HTTP server request logging
@@ -246,7 +250,11 @@ def login_flow(
     OAuthCallbackHandler.auth_url = auth_url
     OAuthCallbackHandler.done_event.clear()
 
-    server = HTTPServer(("127.0.0.1", listen_port), OAuthCallbackHandler)
+    class _OAuthHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    server = _OAuthHTTPServer(("127.0.0.1", listen_port), OAuthCallbackHandler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 

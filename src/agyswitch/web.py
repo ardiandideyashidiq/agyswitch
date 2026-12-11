@@ -539,6 +539,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       padding: 18px 20px;
       width: min(380px, calc(100vw - 32px));
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+      overflow: visible;
     }
 
     dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
@@ -574,7 +575,111 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       color: var(--text);
       font-family: var(--sans);
       font-size: 12.5px;
+      color-scheme: dark;
+      transition: border-color 120ms ease, background 120ms ease;
     }
+
+    .field input:hover, .field select:hover {
+      border-color: #3F3F46;
+    }
+
+    .field input:focus, .field select:focus {
+      border-color: #52525B;
+      outline: none;
+    }
+
+    /* Custom Select Menu */
+    .cselect {
+      position: relative;
+      width: 100%;
+    }
+
+    .cselect-trigger {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 120ms ease, background 120ms ease;
+    }
+
+    .cselect-trigger:hover { border-color: #3F3F46; background: #0E0E11; }
+    .cselect.open .cselect-trigger { border-color: #52525B; }
+
+    .cselect-chev {
+      width: 13px;
+      height: 13px;
+      color: var(--text-3);
+      transition: transform 140ms ease;
+      flex-shrink: 0;
+    }
+
+    .cselect.open .cselect-chev { transform: rotate(180deg); color: var(--text-2); }
+
+    .cselect-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: #141417;
+      border: 1px solid #3F3F46;
+      border-radius: 8px;
+      padding: 6px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      z-index: 40;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .cselect.open .cselect-menu { display: flex; }
+
+    .cselect-opt {
+      width: 100%;
+      background: transparent;
+      border: none;
+      border-radius: 5px;
+      padding: 8px 10px;
+      color: var(--text-2);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 100ms ease, color 100ms ease;
+    }
+
+    .cselect-opt:hover { background: var(--surface-hover); color: var(--text); }
+    .cselect-opt[aria-selected="true"] { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+
+    .cselect-opt-sub {
+      display: block;
+      font-size: 11px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+
+    .cselect-check {
+      width: 13px;
+      height: 13px;
+      color: var(--accent);
+      opacity: 0;
+      flex-shrink: 0;
+    }
+
+    .cselect-opt[aria-selected="true"] .cselect-check { opacity: 1; }
 
     .dlg-foot {
       display: flex;
@@ -624,11 +729,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 <body>
   <header class="header">
     <div class="header-left">
-      <div class="wordmark">
-        <span class="wordmark-dot" aria-hidden="true"></span>
-        <span>agyswitch</span>
-      </div>
-      <div class="divider-v" aria-hidden="true"></div>
       <nav class="nav-tabs" role="tablist" aria-label="Views">
         <button class="nav-tab" role="tab" id="tab-profiles" aria-selected="true" onclick="switchTab('profiles')">Profiles</button>
         <button class="nav-tab" role="tab" id="tab-history" aria-selected="false" onclick="switchTab('history')">History</button>
@@ -679,11 +779,36 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <h2 class="dlg-title">Import Profile</h2>
       <p class="dlg-sub">Pull credentials from Antigravity CLI or Desktop IDE.</p>
       <div class="field">
-        <label for="import-source">Source</label>
-        <select id="import-source">
-          <option value="system">Antigravity CLI (System Keyring)</option>
-          <option value="desktop">Antigravity Desktop (state.vscdb)</option>
-        </select>
+        <label id="import-source-label">Source</label>
+        <input type="hidden" id="import-source" value="system" />
+        <div class="cselect" id="cselect-source">
+          <button type="button" class="cselect-trigger" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="import-source-label cselect-source-text" onclick="toggleSourceMenu(event)">
+            <span id="cselect-source-text">Antigravity CLI (System Keyring)</span>
+            <svg class="cselect-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+          <div class="cselect-menu" role="listbox">
+            <button type="button" class="cselect-opt" role="option" data-value="system" aria-selected="true" onclick="pickSource('system', 'Antigravity CLI (System Keyring)')">
+              <div>
+                <div>Antigravity CLI</div>
+                <span class="cselect-opt-sub">System Keyring / oauth-token</span>
+              </div>
+              <svg class="cselect-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </button>
+            <button type="button" class="cselect-opt" role="option" data-value="desktop" aria-selected="false" onclick="pickSource('desktop', 'Antigravity Desktop (state.vscdb)')">
+              <div>
+                <div>Antigravity Desktop IDE</div>
+                <span class="cselect-opt-sub">state.vscdb</span>
+              </div>
+              <svg class="cselect-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="field">
         <label for="import-name">Profile Name</label>
@@ -938,8 +1063,36 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     function openImportModal() {
       document.getElementById('import-name').value = '';
+      pickSource('system', 'Antigravity CLI (System Keyring)');
+      document.getElementById('cselect-source').classList.remove('open');
       document.getElementById('modal-import').showModal();
     }
+
+    function toggleSourceMenu(e) {
+      e.stopPropagation();
+      const wrap = document.getElementById('cselect-source');
+      const isOpen = wrap.classList.toggle('open');
+      wrap.querySelector('.cselect-trigger').setAttribute('aria-expanded', String(isOpen));
+    }
+
+    function pickSource(val, label) {
+      document.getElementById('import-source').value = val;
+      document.getElementById('cselect-source-text').textContent = label;
+      const wrap = document.getElementById('cselect-source');
+      wrap.querySelectorAll('.cselect-opt').forEach(opt => {
+        opt.setAttribute('aria-selected', String(opt.dataset.value === val));
+      });
+      wrap.classList.remove('open');
+      wrap.querySelector('.cselect-trigger').setAttribute('aria-expanded', 'false');
+    }
+
+    document.addEventListener('click', () => {
+      const wrap = document.getElementById('cselect-source');
+      if (wrap) {
+        wrap.classList.remove('open');
+        wrap.querySelector('.cselect-trigger').setAttribute('aria-expanded', 'false');
+      }
+    });
 
     async function submitImport(e) {
       e.preventDefault();

@@ -8,7 +8,6 @@ from loguru import logger
 from agyswitch.config import (
     ANTIGRAVITY_CLIENT_VERSION,
     ANTIGRAVITY_USER_AGENT,
-    CACHE_DIR,
     DEFAULT_CLIENT_ID,
     DEFAULT_CLIENT_SECRET,
     FETCH_AVAILABLE_MODELS_ENDPOINT,
@@ -17,6 +16,7 @@ from agyswitch.config import (
     TOKEN_ENDPOINT,
     ensure_directories,
 )
+from agyswitch.db import get_db
 from agyswitch.http import post_form, post_json
 from agyswitch.keyring import set_system_token
 from agyswitch.vault import Profile, get_active_profile, save_profile
@@ -150,17 +150,19 @@ def fetch_profile_quota(
         "X-Client-Version": ANTIGRAVITY_CLIENT_VERSION,
     }
 
-    tier_cache_file = CACHE_DIR / f"tier_{profile.name}.json"
     cached_tier = None
     cached_proj = "aicode-consumers"
 
-    if not force_refresh_tier and tier_cache_file.exists():
+    if not force_refresh_tier:
         try:
-            with open(tier_cache_file, encoding="utf-8") as f:
-                cdata = json.load(f)
-                if time.time() - cdata.get("time", 0) < 43200:
-                    cached_tier = cdata.get("tier")
-                    cached_proj = cdata.get("proj_id", "aicode-consumers")
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT tier, proj_id, updated_at FROM tier_cache WHERE profile_name = ?",
+                    (profile.name,),
+                ).fetchone()
+                if row and time.time() - float(row["updated_at"]) < 43200:
+                    cached_tier = row["tier"]
+                    cached_proj = row["proj_id"] or "aicode-consumers"
         except Exception:
             pass
 
@@ -212,8 +214,18 @@ def fetch_profile_quota(
                 proj_id = "aicode-consumers"
 
             try:
-                with open(tier_cache_file, "w", encoding="utf-8") as f:
-                    json.dump({"tier": result["tier"], "proj_id": proj_id, "time": time.time()}, f)
+                with get_db() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO tier_cache (profile_name, tier, proj_id, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(profile_name) DO UPDATE SET
+                            tier = excluded.tier,
+                            proj_id = excluded.proj_id,
+                            updated_at = excluded.updated_at
+                        """,
+                        (profile.name, result["tier"], proj_id, time.time()),
+                    )
             except Exception:
                 pass
     else:

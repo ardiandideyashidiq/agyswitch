@@ -65,14 +65,36 @@ def run_profile(profile_name: str, agy_args: list[str]) -> int:
         console.print(f"[bold red]Failed to execute agy:[/bold red] {e}")
         return 1
 
-    # Sync back any refreshed token produced by agy
+    # Sync back any refreshed token produced by agy, ONLY if the system token still
+    # belongs to this profile (another terminal may have switched to a different account).
     try:
         current_token = get_system_token()
         if current_token:
             updated_profile = Profile.from_token_payload(profile.name, current_token)
-            if updated_profile.access_token != profile.access_token:
+            same_email = (
+                not profile.email
+                or not updated_profile.email
+                or updated_profile.email.lower() == profile.email.lower()
+            )
+            same_refresh = (
+                not profile.refresh_token
+                or not updated_profile.refresh_token
+                or updated_profile.refresh_token == profile.refresh_token
+            )
+            if not same_email or not same_refresh:
+                logger.debug(
+                    f"Skipping post-session token sync for '{profile.name}': "
+                    f"system token now belongs to '{updated_profile.email}' "
+                    f"(expected '{profile.email}')."
+                )
+            elif updated_profile.access_token and updated_profile.access_token != profile.access_token:
+                profile.access_token = updated_profile.access_token
+                if updated_profile.expiry:
+                    profile.expiry = updated_profile.expiry
+                if updated_profile.token_type:
+                    profile.token_type = updated_profile.token_type
                 logger.debug(f"Syncing updated token from agy session back to profile '{profile.name}'")
-                save_profile(updated_profile)
+                save_profile(profile)
     except Exception as e:
         logger.debug(f"Could not sync post-session token: {e}")
 

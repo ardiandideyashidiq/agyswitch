@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-import json
+import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from loguru import logger
 
-from agyswitch.config import (
-    ACTIVE_PROFILE_FILE,
-    PROFILES_DIR,
-    ensure_directories,
-)
+from agyswitch.db import get_db
 
 
 @dataclass
@@ -58,6 +53,20 @@ class Profile:
         )
 
     @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Profile:
+        return cls(
+            name=row["name"],
+            email=row["email"],
+            access_token=row["access_token"],
+            refresh_token=row["refresh_token"],
+            expiry=row["expiry"],
+            token_type=row["token_type"],
+            auth_method=row["auth_method"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @classmethod
     def from_token_payload(cls, name: str, payload: dict) -> Profile:
         tok = payload.get("token", {}) if isinstance(payload.get("token"), dict) else payload
         email = (
@@ -87,85 +96,119 @@ class Profile:
             return False
 
 
-def _get_profile_path(name: str) -> Path:
-    ensure_directories()
-    return PROFILES_DIR / f"{name}.json"
-
-
 def save_profile(profile: Profile) -> None:
-    path = _get_profile_path(profile.name)
     profile.updated_at = time.time()
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(profile.to_dict(), f, indent=2)
-        logger.debug(f"Saved profile '{profile.name}' to {path}")
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO profiles
+                    (name, email, access_token, refresh_token, expiry, token_type, auth_method, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    email = excluded.email,
+                    access_token = excluded.access_token,
+                    refresh_token = excluded.refresh_token,
+                    expiry = excluded.expiry,
+                    token_type = excluded.token_type,
+                    auth_method = excluded.auth_method,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    profile.name,
+                    profile.email,
+                    profile.access_token,
+                    profile.refresh_token,
+                    profile.expiry,
+                    profile.token_type,
+                    profile.auth_method,
+                    profile.created_at,
+                    profile.updated_at,
+                ),
+            )
+        logger.debug(f"Saved profile '{profile.name}' to SQLite")
     except Exception as e:
         logger.error(f"Failed to save profile '{profile.name}': {e}")
         raise
 
 
 def load_profile(name: str) -> Profile | None:
-    path = _get_profile_path(name)
-    if not path.exists():
-        return None
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return Profile.from_dict(data)
+        with get_db() as conn:
+            row = conn.execute("SELECT * FROM profiles WHERE name = ?", (name,)).fetchone()
+            return Profile.from_row(row) if row else None
     except Exception as e:
-        logger.error(f"Failed to load profile '{name}' from {path}: {e}")
+        logger.error(f"Failed to load profile '{name}' from SQLite: {e}")
         return None
 
 
 def list_profiles() -> list[Profile]:
-    ensure_directories()
-    profiles: list[Profile] = []
-    for f in sorted(PROFILES_DIR.glob("*.json")):
-        p = load_profile(f.stem)
-        if p:
-            profiles.append(p)
-    return profiles
+    try:
+        with get_db() as conn:
+            rows = conn.execute("SELECT * FROM profiles ORDER BY name ASC").fetchall()
+            return [Profile.from_row(r) for r in rows]
+    except Exception as e:
+        logger.error(f"Failed to list profiles from SQLite: {e}")
+        return []
 
 
 def delete_profile(name: str) -> bool:
-    path = _get_profile_path(name)
-    if path.exists():
-        path.unlink()
-        if get_active_profile() == name:
-            clear_active_profile()
-        return True
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM profiles WHERE name = ?", (name,))
+        if cur.rowcount > 0:
+            row = conn.execute(
+                "SELECT value FROM app_state WHERE key = 'active_profile'"
+            ).fetchone()
+            if row and row["value"] == name:
+                conn.execute("DELETE FROM app_state WHERE key = 'active_profile'")
+            return True
     return False
 
 
 def rename_profile(old_name: str, new_name: str) -> bool:
-    profile = load_profile(old_name)
-    if not profile:
-        return False
-    profile.name = new_name
-    save_profile(profile)
-    delete_profile(old_name)
-    if get_active_profile() == old_name:
-        set_active_profile(new_name)
+    with get_db() as conn:
+        existing = conn.execute("SELECT name FROM profiles WHERE name = ?", (old_name,)).fetchone()
+        if not existing:
+            return False
+        conn.execute(
+            "UPDATE profiles SET name = ?, updated_at = ? WHERE name = ?",
+            (new_name, time.time(), old_name),
+        )
+        row = conn.execute(
+            "SELECT value FROM app_state WHERE key = 'active_profile'"
+        ).fetchone()
+        if row and row["value"] == old_name:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_state (key, value) VALUES ('active_profile', ?)",
+                (new_name,),
+            )
     return True
 
 
 def get_active_profile() -> str | None:
-    ensure_directories()
-    if ACTIVE_PROFILE_FILE.exists():
-        try:
-            name = ACTIVE_PROFILE_FILE.read_text(encoding="utf-8").strip()
-            if name and _get_profile_path(name).exists():
-                return name
-        except Exception:
-            pass
-    return None
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                """
+                SELECT s.value
+                FROM app_state s
+                INNER JOIN profiles p ON p.name = s.value
+                WHERE s.key = 'active_profile'
+                """
+            ).fetchone()
+            return str(row["value"]) if row and row["value"] else None
+    except Exception:
+        return None
 
 
 def set_active_profile(name: str) -> None:
-    ensure_directories()
-    ACTIVE_PROFILE_FILE.write_text(name, encoding="utf-8")
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_state (key, value) VALUES ('active_profile', ?)",
+            (name,),
+        )
 
 
 def clear_active_profile() -> None:
-    if ACTIVE_PROFILE_FILE.exists():
-        ACTIVE_PROFILE_FILE.unlink(missing_ok=True)
+    with get_db() as conn:
+        conn.execute("DELETE FROM app_state WHERE key = 'active_profile'")

@@ -7,14 +7,27 @@ from unittest.mock import MagicMock, patch
 from click.testing import CliRunner
 
 from agyswitch.auth import build_auth_url, extract_email_from_token, find_free_port
+from agyswitch.db import get_db
+from agyswitch.history import get_switch_history
 from agyswitch.quota import fetch_profile_quota, format_duration
-from agyswitch.vault import Profile, delete_profile, list_profiles, load_profile, save_profile
+from agyswitch.runner import run_profile
+from agyswitch.vault import (
+    Profile,
+    delete_profile,
+    get_active_profile,
+    list_profiles,
+    load_profile,
+    rename_profile,
+    save_profile,
+    set_active_profile,
+)
 
 
 class TestVault(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.patcher = patch("agyswitch.vault.PROFILES_DIR", Path(self.temp_dir.name))
+        self.db_path = Path(self.temp_dir.name) / "agyswitch.db"
+        self.patcher = patch("agyswitch.config.DB_FILE", self.db_path)
         self.patcher.start()
 
     def tearDown(self):
@@ -35,13 +48,125 @@ class TestVault(unittest.TestCase):
         self.assertEqual(loaded.access_token, "acc_123")
         self.assertEqual(loaded.refresh_token, "ref_123")
 
+        set_active_profile("test_account")
+        self.assertEqual(get_active_profile(), "test_account")
+
+        self.assertTrue(rename_profile("test_account", "renamed_account"))
+        self.assertIsNone(load_profile("test_account"))
+        self.assertEqual(get_active_profile(), "renamed_account")
+
         all_profiles = list_profiles()
         self.assertEqual(len(all_profiles), 1)
-        self.assertEqual(all_profiles[0].name, "test_account")
+        self.assertEqual(all_profiles[0].name, "renamed_account")
 
-        deleted = delete_profile("test_account")
+        deleted = delete_profile("renamed_account")
         self.assertTrue(deleted)
-        self.assertIsNone(load_profile("test_account"))
+        self.assertIsNone(load_profile("renamed_account"))
+        self.assertIsNone(get_active_profile())
+
+    def test_legacy_json_migration(self):
+        import json
+
+        base = Path(self.temp_dir.name)
+        (base / "profiles").mkdir(parents=True, exist_ok=True)
+        (base / "cache").mkdir(parents=True, exist_ok=True)
+
+        (base / "profiles" / "alpha.json").write_text(
+            json.dumps(
+                {
+                    "name": "alpha",
+                    "email": "alpha@gmail.com",
+                    "access_token": "tok_a",
+                    "refresh_token": "ref_a",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (base / "active_profile").write_text("alpha", encoding="utf-8")
+        (base / "switch_history.json").write_text(
+            json.dumps(
+                [{"timestamp": "2026-01-01T00:00:00+00:00", "profile": "alpha", "email": "alpha@gmail.com", "source": "manual"}]
+            ),
+            encoding="utf-8",
+        )
+        (base / "cache" / "tier_alpha.json").write_text(
+            json.dumps({"tier": "PRO", "proj_id": "proj-1", "time": 12345.0}),
+            encoding="utf-8",
+        )
+
+        loaded = load_profile("alpha")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.email, "alpha@gmail.com")
+        self.assertEqual(get_active_profile(), "alpha")
+
+        hist = get_switch_history()
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["profile"], "alpha")
+
+        with get_db() as conn:
+            row = conn.execute("SELECT tier, proj_id FROM tier_cache WHERE profile_name = 'alpha'").fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["tier"], "PRO")
+        self.assertEqual(row["proj_id"], "proj-1")
+
+
+class TestRunner(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "agyswitch.db"
+        self.patcher = patch("agyswitch.config.DB_FILE", self.db_path)
+        self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+        self.temp_dir.cleanup()
+
+    def test_run_profile_does_not_overwrite_when_other_terminal_switches_account(self):
+        p_nobuff = Profile(name="nobuff", email="nobuff@gmail.com", access_token="tok_nobuff", refresh_token="ref_nobuff")
+        p_rdndds = Profile(name="rdndds", email="rdndds@gmail.com", access_token="tok_rdndds", refresh_token="ref_rdndds")
+        save_profile(p_nobuff)
+        save_profile(p_rdndds)
+
+        mock_proc = MagicMock(returncode=0)
+        with (
+            patch("agyswitch.runner.shutil.which", return_value="/usr/bin/agy"),
+            patch("agyswitch.runner.refresh_profile_token", return_value="tok_nobuff"),
+            patch("agyswitch.runner.set_system_token"),
+            patch("agyswitch.runner.subprocess.run", return_value=mock_proc),
+            # Simulate another terminal having switched the global system token to rdndds
+            patch("agyswitch.runner.get_system_token", return_value=p_rdndds.to_token_payload()),
+        ):
+            code = run_profile("nobuff", [])
+
+        self.assertEqual(code, 0)
+        reloaded = load_profile("nobuff")
+        self.assertIsNotNone(reloaded)
+        self.assertEqual(reloaded.email, "nobuff@gmail.com")
+        self.assertEqual(reloaded.refresh_token, "ref_nobuff")
+        self.assertEqual(reloaded.access_token, "tok_nobuff")
+
+    def test_run_profile_syncs_refreshed_token_for_same_account(self):
+        p_nobuff = Profile(name="nobuff", email="nobuff@gmail.com", access_token="tok_old", refresh_token="ref_nobuff")
+        save_profile(p_nobuff)
+
+        refreshed_payload = Profile(
+            name="nobuff", email="nobuff@gmail.com", access_token="tok_new", refresh_token="ref_nobuff"
+        ).to_token_payload()
+        mock_proc = MagicMock(returncode=0)
+        with (
+            patch("agyswitch.runner.shutil.which", return_value="/usr/bin/agy"),
+            patch("agyswitch.runner.refresh_profile_token", return_value="tok_old"),
+            patch("agyswitch.runner.set_system_token"),
+            patch("agyswitch.runner.subprocess.run", return_value=mock_proc),
+            patch("agyswitch.runner.get_system_token", return_value=refreshed_payload),
+        ):
+            code = run_profile("nobuff", [])
+
+        self.assertEqual(code, 0)
+        reloaded = load_profile("nobuff")
+        self.assertIsNotNone(reloaded)
+        self.assertEqual(reloaded.email, "nobuff@gmail.com")
+        self.assertEqual(reloaded.access_token, "tok_new")
 
 
 class TestAuth(unittest.TestCase):
@@ -145,10 +270,11 @@ class TestQuota(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             with (
                 patch("agyswitch.quota.ensure_directories"),
-                patch("agyswitch.quota.CACHE_DIR", Path(tmpdir)),
+                patch("agyswitch.config.DB_FILE", Path(tmpdir) / "agyswitch.db"),
                 patch("agyswitch.quota.refresh_profile_token", return_value="tok"),
                 patch("agyswitch.quota.post_json", side_effect=fake_post_json),
             ):
+                save_profile(profile)
                 res = fetch_profile_quota(profile)
 
         self.assertTrue(captured_headers)
@@ -302,7 +428,6 @@ class TestCli(unittest.TestCase):
         self.assertLess(result.output.index("#2"), result.output.index("#1"))
 
     def test_fetch_profile_quota_force_refresh_tier(self):
-        import json
         import time
 
         def fake_post_json(url, payload, headers, timeout=10):
@@ -319,22 +444,30 @@ class TestCli(unittest.TestCase):
 
         profile = Profile(name="ml", email="ml@example.com", access_token="tok", refresh_token="ref")
         with tempfile.TemporaryDirectory() as tmpdir:
-            cache_file = Path(tmpdir) / "tier_ml.json"
-            cache_file.write_text(json.dumps({"tier": "PRO", "proj_id": "aicode-consumers", "time": time.time()}))
+            db_path = Path(tmpdir) / "agyswitch.db"
             with (
                 patch("agyswitch.quota.ensure_directories"),
-                patch("agyswitch.quota.CACHE_DIR", Path(tmpdir)),
+                patch("agyswitch.config.DB_FILE", db_path),
                 patch("agyswitch.quota.refresh_profile_token", return_value="tok"),
                 patch("agyswitch.quota.post_json", side_effect=fake_post_json),
             ):
+                save_profile(profile)
+                with get_db() as conn:
+                    conn.execute(
+                        "INSERT INTO tier_cache (profile_name, tier, proj_id, updated_at) VALUES (?, ?, ?, ?)",
+                        ("ml", "PRO", "aicode-consumers", time.time()),
+                    )
                 res = fetch_profile_quota(profile, force_refresh_tier=True)
 
-            self.assertEqual(res["tier"], "STARTER")
-            updated = json.loads(cache_file.read_text())
-            self.assertEqual(updated["tier"], "STARTER")
+                self.assertEqual(res["tier"], "STARTER")
+                with get_db() as conn:
+                    row = conn.execute("SELECT tier FROM tier_cache WHERE profile_name = 'ml'").fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["tier"], "STARTER")
 
     def test_cli_refresh_all_and_single(self):
         from rich.console import Console
+
         from agyswitch.cli import cli
 
         p1 = Profile(name="ikan", email="ikan@example.com", access_token="t1", refresh_token="r1")

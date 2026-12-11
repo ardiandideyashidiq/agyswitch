@@ -7,6 +7,7 @@ from pathlib import Path
 # Base paths
 HOME = Path.home()
 CONFIG_DIR = Path(os.environ.get("AGYSWITCH_CONFIG_DIR", HOME / ".config" / "agyswitch"))
+DB_FILE = CONFIG_DIR / "agyswitch.db"
 PROFILES_DIR = CONFIG_DIR / "profiles"
 CACHE_DIR = CONFIG_DIR / "cache"
 ACTIVE_PROFILE_FILE = CONFIG_DIR / "active_profile"

@@ -1,52 +1,52 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 from datetime import UTC, datetime
 
 from loguru import logger
 
-from agyswitch.config import CONFIG_DIR, CONVERSATION_SUMMARIES_DB, ensure_directories
-
-SWITCH_HISTORY_FILE = CONFIG_DIR / "switch_history.json"
+from agyswitch.config import CONVERSATION_SUMMARIES_DB
+from agyswitch.db import get_db
 
 
 def record_switch(profile_name: str, email: str = "", source: str = "manual") -> None:
     """Record a profile switch event to history."""
     try:
-        ensure_directories()
-        history: list[dict] = []
-        if SWITCH_HISTORY_FILE.exists():
-            try:
-                with open(SWITCH_HISTORY_FILE, encoding="utf-8") as f:
-                    history = json.load(f)
-            except Exception:
-                history = []
-
-        entry = {
-            "timestamp": datetime.now(UTC).isoformat(),
-            "profile": profile_name,
-            "email": email,
-            "source": source,
-        }
-        history.insert(0, entry)
-        # Keep maximum 200 entries
-        history = history[:200]
-
-        with open(SWITCH_HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2)
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO switch_history (timestamp, profile, email, source)
+                VALUES (?, ?, ?, ?)
+                """,
+                (datetime.now(UTC).isoformat(), profile_name, email, source),
+            )
+            # Keep maximum 200 entries
+            conn.execute(
+                """
+                DELETE FROM switch_history
+                WHERE id NOT IN (
+                    SELECT id FROM switch_history ORDER BY id DESC LIMIT 200
+                )
+                """
+            )
     except Exception as e:
         logger.debug(f"Failed to record switch history: {e}")
 
 
 def get_switch_history(limit: int = 100) -> list[dict]:
     """Retrieve switch history records."""
-    if not SWITCH_HISTORY_FILE.exists():
-        return []
     try:
-        with open(SWITCH_HISTORY_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-            return data[:limit] if isinstance(data, list) else []
+        with get_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp, profile, email, source
+                FROM switch_history
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
     except Exception as e:
         logger.debug(f"Failed to read switch history: {e}")
         return []
